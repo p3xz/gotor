@@ -14,8 +14,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
+	"golang.org/x/net/html/charset"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/time/rate"
 
@@ -32,6 +34,7 @@ type Crawler struct {
 	usesTor   bool
 	hostMu    sync.Mutex
 	hostGates map[string]*hostGate
+	robots    robotsCache
 }
 
 type hostGate struct {
@@ -320,6 +323,9 @@ func collectDocumentLinks(
 
 func (c *Crawler) process(ctx context.Context, t Task) error {
 	startedAt := time.Now()
+	if err := c.checkRobots(ctx, t.URL); err != nil {
+		return c.skipForRobots(t, err, "")
+	}
 	gate := c.gateFor(t.URL.Hostname())
 	release, err := gate.acquire(ctx, c.opts.PerHostDelay)
 	if err != nil {
@@ -336,9 +342,9 @@ func (c *Crawler) process(ctx context.Context, t Task) error {
 	if err != nil {
 		return err
 	}
-	resp, err := c.client.Do(req)
+	resp, err := c.robotsClient(ctx).Do(req)
 	if err != nil {
-		return err
+		return c.skipForRobots(t, err, "redirect target: ")
 	}
 	defer resp.Body.Close()
 
@@ -411,6 +417,18 @@ func (c *Crawler) readResponse(
 	return pageMeta, body, "", nil
 }
 
+// skipForRobots records a page that robots.txt rules out, and returns any other
+// error unchanged.
+func (c *Crawler) skipForRobots(task Task, err error, prefix string) error {
+	reason := robotsSkipReason(err)
+	if reason == "" {
+		return err
+	}
+	reason = prefix + reason
+	slog.Info("page skipped", "url", task.URL.String(), "skipped_reason", reason)
+	return c.storeSkippedPage(task, parse.PageMeta{URL: task.URL.String()}, reason)
+}
+
 func (c *Crawler) storeSkippedPage(task Task, metadata parse.PageMeta, reason string) error {
 	return c.store.addResult(PageResult{
 		ParentURL:     task.ParentURL,
@@ -420,13 +438,34 @@ func (c *Crawler) storeSkippedPage(task Task, metadata parse.PageMeta, reason st
 	})
 }
 
+// decodeHTML converts a page to UTF-8, which html.Parse requires. The encoding
+// comes from a byte order mark, the Content-Type header or a <meta> tag, in
+// that order.
+func decodeHTML(body []byte, contentType string) ([]byte, error) {
+	encoding, name, certain := charset.DetermineEncoding(body, contentType)
+	// windows-1252 is also the fallback when the first 1024 bytes declare
+	// nothing and are all ASCII, so check the whole page for UTF-8 first.
+	if !certain && name == "windows-1252" && utf8.Valid(body) {
+		return body, nil
+	}
+	decoded, err := encoding.NewDecoder().Bytes(body)
+	if err != nil {
+		return nil, err
+	}
+	return bytes.TrimPrefix(decoded, []byte("\uFEFF")), nil
+}
+
 func analyzeHTMLPage(
 	task Task,
 	response *http.Response,
 	body []byte,
 	reportBudget int,
 ) (PageResult, []*url.URL, error) {
-	doc, err := html.Parse(bytes.NewReader(body))
+	decoded, err := decodeHTML(body, response.Header.Get("Content-Type"))
+	if err != nil {
+		return PageResult{}, nil, fmt.Errorf("decode HTML: %w", err)
+	}
+	doc, err := html.Parse(bytes.NewReader(decoded))
 	if err != nil {
 		return PageResult{}, nil, fmt.Errorf("parse HTML: %w", err)
 	}

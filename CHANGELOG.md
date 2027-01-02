@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+
+- Crawls now follow `robots.txt` by default, so reports can contain fewer
+  fetched pages than before. Disallowed pages are listed with a skip reason. Use
+  `-ignore-robots`, or `ignoreRobots` in API jobs, for the previous behaviour
+  (#70).
+- The `list` and `tree` formats show why a page was skipped.
+
+### Fixed
+
+- Pages that are not UTF-8 are decoded before parsing, using the charset from
+  the byte order mark, `Content-Type` header or `<meta>` tag (#77).
+
 ## v4.0.0 - 2026-11-29
 
 - Set `GOTOR_API_TOKEN` before starting the HTTP service and send it as a bearer token for jobs and Tor diagnostics. Select the trusted SOCKS endpoint at service startup.
