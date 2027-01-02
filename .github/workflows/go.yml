@@ -28,9 +28,9 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        # The latest patch release. go.mod names only the minimum version,
-        # which has known standard library vulnerabilities.
-        go-version: "1.26.x"
+        # Keep this in step with the Dockerfile. go.mod names only the minimum
+        # version, which has known standard library vulnerabilities.
+        go-version: "1.27.x"
         check-latest: true
         cache: true
 
